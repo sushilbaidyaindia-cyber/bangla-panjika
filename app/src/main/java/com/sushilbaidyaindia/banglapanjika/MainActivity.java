@@ -68,6 +68,9 @@ public class MainActivity extends AppCompatActivity {
     private Button readBtn;
 
     private TextToSpeech tts;
+    private String lastUtt = "";
+    private final android.os.Handler uiHandler = new android.os.Handler(android.os.Looper.getMainLooper());
+    private Runnable startRead;
     private boolean ttsReady = false;
     private boolean reading = false;
 
@@ -125,8 +128,17 @@ public class MainActivity extends AppCompatActivity {
             ttsReady = !bad(r);
             tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
                 @Override public void onStart(String id) { }
-                @Override public void onDone(String id) { runOnUiThread(() -> setReading(false)); }
-                @Override public void onError(String id) { runOnUiThread(() -> setReading(false)); }
+                @Override public void onDone(String id) {
+                    if (id != null && id.equals(lastUtt)) runOnUiThread(() -> setReading(false));
+                }
+                @Override public void onError(String id) { onError(id, -1); }
+                @Override public void onError(String id, int code) {
+                    runOnUiThread(() -> {
+                        if (tts != null) tts.stop();
+                        setReading(false);
+                        showReadError("ফোনের বাংলা ভয়েস পড়তে পারেনি (ত্রুটির কোড " + code + ")।");
+                    });
+                }
             });
         });
 
@@ -334,6 +346,7 @@ public class MainActivity extends AppCompatActivity {
 
     private void toggleRead() {
         if (reading) {
+            if (startRead != null) uiHandler.removeCallbacks(startRead);
             if (tts != null) tts.stop();
             setReading(false);
             return;
@@ -342,8 +355,37 @@ public class MainActivity extends AppCompatActivity {
             noVoiceDialog();
             return;
         }
+        final String[] lines = currentDay().toText().split("\\n");
         setReading(true);
-        tts.speak(currentDay().toText(), TextToSpeech.QUEUE_FLUSH, null, "day");
+        // wait a moment: TalkBack is still saying the button's own name, and its speech must not cut ours off
+        startRead = () -> {
+            if (!reading || tts == null) return;
+            tts.stop();
+            int n = 0, res = TextToSpeech.SUCCESS;
+            for (String ln : lines) {
+                String t = ln.trim();
+                if (t.isEmpty()) continue;
+                if (t.length() > 3000) t = t.substring(0, 3000);
+                lastUtt = "d" + n;
+                res = tts.speak(t, TextToSpeech.QUEUE_ADD, null, lastUtt);
+                if (res != TextToSpeech.SUCCESS) break;
+                n++;
+            }
+            if (n == 0 || res != TextToSpeech.SUCCESS) {
+                tts.stop();
+                setReading(false);
+                showReadError("পড়া শুরু করা যায়নি।");
+            }
+        };
+        uiHandler.postDelayed(startRead, 900);
+    }
+
+    private void showReadError(String why) {
+        new AlertDialog.Builder(this)
+                .setTitle("পড়ে শোনানো যায়নি")
+                .setMessage(why + "\nফোনের সেটিংসে টেক্সট-টু-স্পিচে বাংলা ভয়েস ডাউনলোড করা আছে কি না দেখুন।")
+                .setPositiveButton("ঠিক আছে", null)
+                .show();
     }
 
     private void setReading(boolean on) {
